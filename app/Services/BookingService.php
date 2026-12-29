@@ -9,11 +9,14 @@ use App\Models\Slot;
 use App\Models\Symptom;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use App\Models\Payment;
 
 class BookingService
 {
     public const HOLD_MINUTES = 10;
     public const LEAD_MINUTES = 15;
+    public const JOIN_BEFORE_MINUTES = 10;
+    public const JOIN_AFTER_MINUTES = 30;
     private const MAX_UNPAID = 2;
     private const MAX_RESCHEDULES = 2;
     private const FREE_CHANGE_HOURS = 6;
@@ -90,14 +93,20 @@ class BookingService
         return ['free_followup' => $free, 'fee_bdt' => $free ? 0 : intdiv($doctor->fee, 100)];
     }
 
-    public function cancel(Appointment $appointment, User $user, string $reason): Appointment
+    public function cancel(Appointment $appointment, User $user, string $reason, bool $byDoctor = false): Appointment
     {
-        $appointment = DB::transaction(function () use ($appointment, $user, $reason) {
+        $appointment = DB::transaction(function () use ($appointment, $user, $reason, $byDoctor) {
             [$appointment, $slot] = $this->lock($appointment);
 
             abort_if($slot->starts_at <= now(), 409, 'This visit has already started.');
 
             $this->moveTo($appointment, 'cancelled', $user, $reason);
+
+            // The patient gets everything back when the doctor cancels.
+            $percent = $byDoctor ? 100 : $this->refundPercent($slot);
+            $appointment->payments()->where('status', 'paid')->get()
+                ->each(fn (Payment $payment) => $payment->requestRefund($percent, $reason));
+
             $this->release($slot);
 
             return $appointment;
@@ -199,7 +208,8 @@ class BookingService
 
     public function present(Appointment $appointment): array
     {
-        $appointment->loadMissing(['patient', 'doctor.user', 'slot', 'intake', 'statusLogs']);
+        $appointment->loadMissing(['patient', 'doctor.user', 'slot', 'intake', 'statusLogs', 'payments.refund', 'consultation.prescriptions']);
+        $refund = $appointment->payments->pluck('refund')->filter()->last();
         $slot = $appointment->slot;
         $patient = $appointment->patient;
 
@@ -219,13 +229,23 @@ class BookingService
                 'blood_group' => $patient->blood_group,
             ],
             'intake' => $appointment->intake?->only(['symptoms', 'duration', 'current_medicines']),
+            'can_join' => $this->canJoin($appointment, $slot),
+            'prescription_id' => $appointment->consultation?->prescriptions->firstWhere('status', 'active')?->id,
             'can_cancel' => in_array($appointment->status, ['pending_payment', 'confirmed'], true) && $slot->starts_at > now(),
             'can_reschedule' => $this->canReschedule($appointment, $slot),
             'refund_percent' => $appointment->status === 'confirmed' && $appointment->fee_snapshot > 0
                 ? $this->refundPercent($slot) : null,
+            'refund' => $refund ? ['amount_bdt' => $refund->amount / 100, 'status' => $refund->status] : null,
             'history' => $appointment->statusLogs->sortBy('id')
                 ->map->only(['id', 'to_status', 'reason', 'created_at'])->values(),
         ];
+    }
+
+    public function canJoin(Appointment $appointment, Slot $slot): bool
+    {
+        return in_array($appointment->status, ['confirmed', 'in_progress'], true)
+            && $slot->starts_at <= now()->addMinutes(self::JOIN_BEFORE_MINUTES)
+            && $slot->ends_at >= now()->subMinutes(self::JOIN_AFTER_MINUTES);
     }
 
     private function canReschedule(Appointment $appointment, Slot $slot): bool
@@ -249,7 +269,7 @@ class BookingService
     }
 
     /** Locks the slot first and the appointment second, everywhere. */
-    private function lock(Appointment $appointment): array
+    public function lock(Appointment $appointment): array
     {
         $slot = Slot::lockForUpdate()->findOrFail($appointment->slot_id);
         $fresh = Appointment::lockForUpdate()->findOrFail($appointment->id);

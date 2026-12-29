@@ -10,6 +10,7 @@ use App\Services\SlotService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use App\Services\ConsultationService;
 
 class AppointmentController extends Controller
 {
@@ -105,7 +106,7 @@ class AppointmentController extends Controller
         $data = $request->validate(['reason' => ['required', 'string', 'min:5', 'max:200']]);
         $appointment = Appointment::where('doctor_id', $request->user()->doctorProfile->id)
             ->where('status', '!=', 'pending_payment')->findOrFail($id);
-        $appointment = $this->service->cancel($appointment, $request->user(), 'Cancelled by the doctor: '.$data['reason']);
+        $appointment = $this->service->cancel($appointment, $request->user(), 'Cancelled by the doctor: '.$data['reason'], true);
 
         return response()->json(['data' => $this->service->present($appointment)]);
     }
@@ -119,13 +120,16 @@ class AppointmentController extends Controller
         return response()->json(['data' => $this->service->present($appointment)]);
     }
 
-    private function list(Request $request, Builder $query): JsonResponse
+       private function list(Request $request, Builder $query): JsonResponse
     {
+        app(ConsultationService::class)->closeOverdue();
+
         $data = $request->validate(['when' => ['required', 'in:upcoming,past']]);
         $upcoming = $data['when'] === 'upcoming';
 
         $active = fn (Builder $query) => $query->whereIn('status', Appointment::ACTIVE)
-            ->whereHas('slot', fn (Builder $query) => $query->where('ends_at', '>', now()));
+            ->whereHas('slot', fn (Builder $query) => $query
+                ->where('ends_at', '>', now()->subMinutes(BookingService::JOIN_AFTER_MINUTES)));
 
         $appointments = $query
             ->when($upcoming, fn (Builder $query) => $query->where($active), fn (Builder $query) => $query->whereNot($active))
@@ -133,7 +137,7 @@ class AppointmentController extends Controller
                 Slot::select('starts_at')->whereColumn('slots.id', 'appointments.slot_id'),
                 $upcoming ? 'asc' : 'desc'
             )
-            ->with(['patient', 'doctor.user', 'slot', 'intake', 'statusLogs'])
+            ->with(['patient', 'doctor.user', 'slot', 'intake', 'statusLogs', 'payments.refund', 'consultation.prescriptions'])
             ->limit(50)
             ->get();
 

@@ -34,6 +34,7 @@ class DatabaseSeeder extends Seeder
             ]);
         }
         $this->call(SymptomSeeder::class);
+        $this->call(MedicineSeeder::class);
     }
 
 }

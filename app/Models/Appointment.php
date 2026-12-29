@@ -40,6 +40,19 @@ class Appointment extends Model
     {
         return $this->hasOne(AppointmentIntake::class);
     }
+        public function consultation(): HasOne
+    {
+        return $this->hasOne(Consultation::class);
+    }
+
+    public function messages(): HasMany
+    {
+        return $this->hasMany(Message::class);
+    }
+        public function payments(): HasMany
+    {
+        return $this->hasMany(Payment::class);
+    }
 
     public function statusLogs(): HasMany
     {

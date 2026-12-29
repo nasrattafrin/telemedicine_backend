@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class PatientProfile extends Model
 {
@@ -17,5 +18,9 @@ class PatientProfile extends Model
     public function account(): BelongsTo
     {
         return $this->belongsTo(User::class, 'account_user_id');
+    }
+        public function allergies(): HasMany
+    {
+        return $this->hasMany(PatientAllergy::class);
     }
 }

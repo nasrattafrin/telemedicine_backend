@@ -5,6 +5,8 @@ use App\Services\SlotService;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 use App\Services\BookingService;
+use App\Services\Payments\PaymentService;
+use App\Services\ConsultationService;
 
 Artisan::command('slots:generate', function (SlotService $service) {
     $doctors = DoctorProfile::where('verification_status', 'approved')->get();
@@ -19,3 +21,14 @@ Artisan::command('appointments:expire', function (BookingService $service) {
 })->purpose('Open the slots that were not paid in time');
 
 Schedule::command('appointments:expire')->everyMinute();
+
+Artisan::command('payments:check', function (PaymentService $service) {
+    $this->info("{$service->checkOpenPayments()} open payment(s) checked.");
+})->purpose('Check the payments of patients who closed the browser');
+
+Schedule::command('payments:check')->everyTwoMinutes();
+Artisan::command('visits:close', function (ConsultationService $service) {
+    $this->info("{$service->closeOverdue()} old visit(s) checked.");
+})->purpose('Close old visits and mark who was absent');
+
+Schedule::command('visits:close')->everyTenMinutes();

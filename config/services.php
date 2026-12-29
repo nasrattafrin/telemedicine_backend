@@ -34,5 +34,18 @@ return [
             'channel' => env('SLACK_BOT_USER_DEFAULT_CHANNEL'),
         ],
     ],
+        // The Vue application. The patient comes back here after the payment.
+    'frontend_url' => env('FRONTEND_URL', 'http://localhost:8081'),
+
+    // Use "sslcommerz" or "demo".
+    'payment_gateway' => env('PAYMENT_GATEWAY', 'sslcommerz'),
+
+    'sslcommerz' => [
+        'store_id' => env('SSLCOMMERZ_STORE_ID'),
+        'store_password' => env('SSLCOMMERZ_STORE_PASSWORD'),
+        'url' => env('SSLCOMMERZ_SANDBOX', true)
+            ? 'https://sandbox.sslcommerz.com'
+            : 'https://securepay.sslcommerz.com',
+    ],
 
 ];
