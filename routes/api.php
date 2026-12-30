@@ -63,6 +63,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/profiles/{id}/allergies', [AllergyController::class, 'index'])->whereNumber('id');
         Route::post('/profiles/{id}/allergies', [AllergyController::class, 'store'])->whereNumber('id');
         Route::delete('/profiles/{id}/allergies/{allergyId}', [AllergyController::class, 'destroy'])->whereNumber(['id', 'allergyId']);
+        Route::get('/appointments/earlier-slots', [AppointmentController::class, 'earlierSlots']);
+        Route::post('/appointments/{id}/earlier-slot', [AppointmentController::class, 'takeEarlierSlot'])->whereNumber('id');
             });
 
     Route::middleware('role:doctor')->prefix('doctor')->group(function () {

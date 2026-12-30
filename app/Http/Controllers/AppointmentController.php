@@ -119,6 +119,38 @@ class AppointmentController extends Controller
 
         return response()->json(['data' => $this->service->present($appointment)]);
     }
+        /** Earlier times for all upcoming visits of this account. */
+    public function earlierSlots(Request $request): JsonResponse
+    {
+        $this->service->expireOverdue();
+
+        $offers = Appointment::with(['doctor.user', 'slot', 'patient'])
+            ->where('booked_by_user_id', $request->user()->id)
+            ->where('status', 'confirmed')
+            ->whereHas('slot', fn (Builder $query) => $query->where('starts_at', '>', now()))
+            ->get()
+            ->map(fn (Appointment $appointment) => [
+                'appointment_id' => $appointment->id,
+                'slots' => $this->service->earlierSlots($appointment)->map(fn (Slot $slot) => [
+                    'id' => $slot->id,
+                    'starts_at' => $slot->starts_at,
+                    'refund_percent' => $this->service->refundPercent($slot),
+                ]),
+            ])
+            ->filter(fn (array $offer) => $offer['slots']->isNotEmpty())
+            ->values();
+
+        return response()->json(['data' => $offers]);
+    }
+
+    public function takeEarlierSlot(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate(['slot_id' => ['required', 'integer']]);
+        $appointment = Appointment::where('booked_by_user_id', $request->user()->id)->findOrFail($id);
+        $appointment = $this->service->reschedule($appointment, $data['slot_id'], $request->user(), true);
+
+        return response()->json(['data' => $this->service->present($appointment)]);
+    }
 
        private function list(Request $request, Builder $query): JsonResponse
     {

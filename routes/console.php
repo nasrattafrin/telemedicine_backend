@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Schedule;
 use App\Services\BookingService;
 use App\Services\Payments\PaymentService;
 use App\Services\ConsultationService;
+use App\Models\Appointment;
 
 Artisan::command('slots:generate', function (SlotService $service) {
     $doctors = DoctorProfile::where('verification_status', 'approved')->get();
@@ -32,3 +33,25 @@ Artisan::command('visits:close', function (ConsultationService $service) {
 })->purpose('Close old visits and mark who was absent');
 
 Schedule::command('visits:close')->everyTenMinutes();
+
+// Test helper. It works only on a local computer.
+Artisan::command('visit:now', function () {
+    if (! app()->isLocal()) {
+        return $this->error('This command works only on a local computer.');
+    }
+
+    $appointment = Appointment::with('slot')->latest('id')->first();
+
+    if (! $appointment) {
+        return $this->error('There is no appointment. Book one first.');
+    }
+    if ($appointment->status === 'pending_payment') {
+        return $this->error("Appointment {$appointment->id} is not paid yet. Pay for it first.");
+    }
+    if (! in_array($appointment->status, ['confirmed', 'in_progress'], true)) {
+        return $this->error("Appointment {$appointment->id} is closed ({$appointment->status}). Book a new one and pay.");
+    }
+
+    $appointment->slot->update(['starts_at' => now(), 'ends_at' => now()->addHours(2)]);
+    $this->info("Appointment {$appointment->id} is open for the next 2 hours. Refresh the page.");
+})->purpose('Open the newest paid visit now, for testing');

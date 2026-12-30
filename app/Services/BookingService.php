@@ -10,6 +10,8 @@ use App\Models\Symptom;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use App\Models\Payment;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 
 class BookingService
 {
@@ -20,6 +22,9 @@ class BookingService
     private const MAX_UNPAID = 2;
     private const MAX_RESCHEDULES = 2;
     private const FREE_CHANGE_HOURS = 6;
+    private const OFFER_LEAD_MINUTES = 60;
+    private const OFFER_MIN_GAIN_MINUTES = 60;
+    private const MAX_OFFERS = 3;
 
     // Any status change that is not listed here is refused.
     private const NEXT_STATUS = [
@@ -117,18 +122,31 @@ class BookingService
         return $appointment;
     }
 
-    public function reschedule(Appointment $appointment, int $newSlotId, User $user): Appointment
+        /**
+     * Moves a visit to another time of the same doctor.
+     * An earlier-slot offer does not use the reschedule limit.
+     */
+    public function reschedule(Appointment $appointment, int $newSlotId, User $user, bool $fromOffer = false): Appointment
     {
-        $appointment = DB::transaction(function () use ($appointment, $newSlotId, $user) {
+        $appointment = DB::transaction(function () use ($appointment, $newSlotId, $user, $fromOffer) {
             User::lockForUpdate()->findOrFail($user->id);
 
             // Always lock slots in the same order to avoid a deadlock.
             Slot::whereIn('id', [$appointment->slot_id, $newSlotId])->orderBy('id')->lockForUpdate()->get();
 
             [$appointment, $oldSlot] = $this->lock($appointment);
-            abort_unless($this->canReschedule($appointment, $oldSlot), 409, 'This visit cannot be moved any more.');
-
             $newSlot = $this->lockOpenSlot($newSlotId);
+
+            if ($fromOffer) {
+                abort_unless(
+                    $this->offerQuery($appointment, $oldSlot)->whereKey($newSlot->id)->exists(),
+                    409,
+                    'This offer is no longer available.'
+                );
+            } else {
+                abort_unless($this->canReschedule($appointment, $oldSlot), 409, 'This visit cannot be moved any more.');
+            }
+
             abort_unless($newSlot->doctor_id === $appointment->doctor_id, 409, 'Choose a time of the same doctor.');
             $doctor = $this->bookableDoctor($appointment->doctor_id);
             $this->mustNotOverlap($appointment->patient, $newSlot, $appointment->id);
@@ -144,13 +162,14 @@ class BookingService
 
             $appointment->update([
                 'slot_id' => $newSlot->id,
-                'reschedule_count' => $appointment->reschedule_count + 1,
+                'reschedule_count' => $appointment->reschedule_count + ($fromOffer ? 0 : 1),
             ]);
             $appointment->statusLogs()->create([
                 'from_status' => $appointment->status,
                 'to_status' => $appointment->status,
                 'changed_by' => $user->id,
-                'reason' => 'Moved from '.$this->localTime($oldSlot).' to '.$this->localTime($newSlot),
+                'reason' => ($fromOffer ? 'Took an earlier slot: ' : 'Moved ')
+                    .'from '.$this->localTime($oldSlot).' to '.$this->localTime($newSlot),
             ]);
 
             return $appointment;
@@ -159,6 +178,34 @@ class BookingService
         $this->refreshSlots($appointment->doctor_id);
 
         return $appointment;
+    }
+
+    /** Earlier times that became free after this visit was booked. */
+    public function earlierSlots(Appointment $appointment): Collection
+    {
+        $doctor = $appointment->doctor;
+        if ($doctor->verification_status !== 'approved' || $doctor->user->status !== 'active') {
+            return collect();
+        }
+
+        return $this->offerQuery($appointment, $appointment->slot)
+            ->orderBy('starts_at')
+            ->get()
+            ->reject(fn (Slot $slot) => $this->overlaps($appointment->patient, $slot, $appointment->id))
+            ->take(self::MAX_OFFERS)
+            ->values();
+    }
+
+    private function offerQuery(Appointment $appointment, Slot $current): Builder
+    {
+        return Slot::where('doctor_id', $appointment->doctor_id)
+            ->when($appointment->status !== 'confirmed', fn (Builder $query) => $query->whereRaw('1 = 0'))
+            ->where('status', 'open')
+            // The patient needs time to get ready.
+            ->where('starts_at', '>', now()->addMinutes(self::OFFER_LEAD_MINUTES))
+            ->where('starts_at', '<=', $current->starts_at->copy()->subMinutes(self::OFFER_MIN_GAIN_MINUTES))
+            // Times that were already free at booking are not offered.
+            ->where('updated_at', '>=', $appointment->created_at);
     }
 
     /** Opens the slots that were held but not paid in time. */
@@ -290,16 +337,19 @@ class BookingService
         return $doctor;
     }
 
-    private function mustNotOverlap(PatientProfile $patient, Slot $slot, ?int $exceptId = null): void
+       private function mustNotOverlap(PatientProfile $patient, Slot $slot, ?int $exceptId = null): void
     {
-        $overlaps = Appointment::where('patient_profile_id', $patient->id)
+        abort_if($this->overlaps($patient, $slot, $exceptId), 409, "{$patient->name} already has a visit at this time.");
+    }
+
+    private function overlaps(PatientProfile $patient, Slot $slot, ?int $exceptId): bool
+    {
+        return Appointment::where('patient_profile_id', $patient->id)
             ->whereIn('status', Appointment::ACTIVE)
             ->when($exceptId, fn ($query) => $query->whereKeyNot($exceptId))
             ->whereHas('slot', fn ($query) => $query
                 ->where('starts_at', '<', $slot->ends_at)->where('ends_at', '>', $slot->starts_at))
             ->exists();
-
-        abort_if($overlaps, 409, "{$patient->name} already has a visit at this time.");
     }
 
     /** One paid and completed visit gives one free follow-up. */
